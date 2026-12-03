@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useApp } from '../../contexts/AppContext.jsx'
 import {
   getWorkMinutes, getEffectiveBreakMinutes, getAutoBreakMinutes,
-  formatDate, formatTime, formatMinutes, isOverdueClockIn,
+  formatDate, formatTime, formatMinutes, isOverdueClockIn, toLocalInput, fromLocalInput,
 } from '../../utils/calculations.js'
 
 function BreakRequestForm({ record, onSubmit }) {
@@ -30,7 +30,7 @@ function BreakRequestForm({ record, onSubmit }) {
   function handleSubmit(e) {
     e.preventDefault()
     const m = parseInt(minutes)
-    if (!m || m < 0 || m > 480) { setError('正しい時間（分）を入力してください'); return }
+    if (Number.isNaN(m) || m < 0 || m > 480) { setError('正しい時間（分）を入力してください（休憩なしの場合は0）'); return }
     if (!reason.trim()) { setError('理由を入力してください'); return }
     onSubmit(record.id, m, reason.trim())
     setMinutes('')
@@ -64,8 +64,62 @@ function BreakRequestForm({ record, onSubmit }) {
   )
 }
 
+function ClockOutRequestForm({ record, onSubmit }) {
+  const [time, setTime] = useState(toLocalInput(record.clockOut || record.clockIn))
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
+
+  const req = record.clockOutRequest
+
+  if (req && req.status !== 'rejected') {
+    const statusLabel = { pending: '申請中', approved: '承認済' }
+    const statusClass = { pending: 'status-pending', approved: 'status-approved' }
+    return (
+      <div className="break-request-status">
+        <span className="label">退勤時刻の修正申請：</span>
+        <span className={`status-badge ${statusClass[req.status]}`}>{statusLabel[req.status]}</span>
+        <span className="req-detail"> {formatDate(req.requestedTime)} {formatTime(req.requestedTime)} / {req.reason}</span>
+      </div>
+    )
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault()
+    const iso = fromLocalInput(time)
+    if (!iso) { setError('修正後の退勤時刻を入力してください'); return }
+    if (new Date(iso) <= new Date(record.clockIn)) { setError('退勤時刻は出勤時刻より後にしてください'); return }
+    if (new Date(iso) > new Date(Date.now() + 60000)) { setError('これから先の時刻は申請できません'); return }
+    if (!reason.trim()) { setError('理由を入力してください'); return }
+    onSubmit(record.id, iso, reason.trim())
+    setReason('')
+    setError('')
+  }
+
+  return (
+    <form className="break-request-form" onSubmit={handleSubmit}>
+      {req?.status === 'rejected' && (
+        <div className="admin-comment">前回の申請は却下されました{req.adminComment ? `：${req.adminComment}` : ''}</div>
+      )}
+      <div className="form-row">
+        <label>退勤時刻の修正</label>
+        <input type="datetime-local" value={time} onChange={e => setTime(e.target.value)} />
+        <label style={{ marginLeft: 16 }}>理由</label>
+        <input
+          type="text"
+          value={reason}
+          onChange={e => setReason(e.target.value)}
+          placeholder="修正理由を入力"
+          style={{ flex: 1 }}
+        />
+        <button type="submit" className="btn btn-sm btn-secondary">申請</button>
+      </div>
+      {error && <div className="error-msg">{error}</div>}
+    </form>
+  )
+}
+
 export default function StaffDashboard() {
-  const { currentUser, staffList, logout, clockIn, clockOut, updateRecord, submitBreakRequest, startBreak, endBreak, getActiveRecord, getStaffRecords } = useApp()
+  const { currentUser, staffList, logout, clockIn, clockOut, updateRecord, submitBreakRequest, submitClockOutRequest, startBreak, endBreak, getActiveRecord, getStaffRecords } = useApp()
   const [now, setNow] = useState(new Date())
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const d = new Date()
@@ -128,7 +182,7 @@ export default function StaffDashboard() {
 
           {activeRecord && isOverdueClockIn(activeRecord) && (
             <div className="overdue-warning">
-              ⚠ {formatDate(activeRecord.clockIn)}から退勤の打刻がされていません。至急、管理者にご連絡ください。
+              ⚠ {formatDate(activeRecord.clockIn)}の出勤から退勤の打刻がされていません。「退勤」を押したあと、下の勤怠履歴の「退勤時刻の修正」から実際の退勤時刻を申請してください。
             </div>
           )}
 
@@ -258,10 +312,13 @@ export default function StaffDashboard() {
                             ) : r.clockOut ? '未申請' : '-'}
                           </td>
                         </tr>
-                        {r.clockOut && (
+                        {(r.clockOut || isOverdueClockIn(r)) && (
                           <tr className="break-request-row">
-                            <td colSpan="8">
-                              <BreakRequestForm record={r} onSubmit={submitBreakRequest} />
+                            <td colSpan="9">
+                              {r.clockOut && <BreakRequestForm record={r} onSubmit={submitBreakRequest} />}
+                              <div style={{ marginTop: r.clockOut ? 8 : 0 }}>
+                                <ClockOutRequestForm key={`${r.id}-${r.clockOutRequest?.status || 'none'}`} record={r} onSubmit={submitClockOutRequest} />
+                              </div>
                             </td>
                           </tr>
                         )}

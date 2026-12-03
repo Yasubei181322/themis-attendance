@@ -8,23 +8,32 @@ export default function Login() {
   const [pin, setPin] = useState('')
   const [adminPw, setAdminPw] = useState('')
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
 
-  function handleStaffLogin(e) {
+  const LOCKED_MSG = '失敗が続いたため、しばらくログインできません。10分ほど待ってからお試しください'
+
+  async function handleStaffLogin(e) {
     e.preventDefault()
+    if (busy) return
     setError('')
     if (!selectedStaffId) { setError('スタッフを選択してください'); return }
     if (pin.length !== 4) { setError('PINは4桁で入力してください'); return }
-    if (!loginStaff(selectedStaffId, pin)) {
-      setError('PINコードが正しくありません')
-    }
+    setBusy(true)
+    const result = await loginStaff(selectedStaffId, pin)
+    setBusy(false)
+    if (result === 'locked') setError(LOCKED_MSG)
+    else if (!result) { setError('PINコードが正しくありません'); setPin('') }
   }
 
   async function handleAdminLogin(e) {
     e.preventDefault()
+    if (busy) return
     setError('')
-    if (!(await loginAdmin(adminPw))) {
-      setError('パスワードが正しくありません')
-    }
+    setBusy(true)
+    const result = await loginAdmin(adminPw)
+    setBusy(false)
+    if (result === 'locked') setError(LOCKED_MSG)
+    else if (!result) setError('パスワードが正しくありません')
   }
 
   function handlePinInput(digit) {
@@ -86,7 +95,7 @@ export default function Login() {
             </div>
 
             {error && <div className="error-msg">{error}</div>}
-            <button type="submit" className="btn btn-primary btn-full">ログイン</button>
+            <button type="submit" className="btn btn-primary btn-full" disabled={busy}>{busy ? 'ログイン中…' : 'ログイン'}</button>
           </form>
         )}
 
@@ -103,7 +112,7 @@ export default function Login() {
               />
             </div>
             {error && <div className="error-msg">{error}</div>}
-            <button type="submit" className="btn btn-primary btn-full">管理者ログイン</button>
+            <button type="submit" className="btn btn-primary btn-full" disabled={busy}>{busy ? 'ログイン中…' : '管理者ログイン'}</button>
           </form>
         )}
       </div>

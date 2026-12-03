@@ -9,7 +9,7 @@ import ExcelExport from './ExcelExport.jsx'
 const TABS = [
   { id: 'staff', label: 'スタッフ管理' },
   { id: 'attendance', label: '勤怠記録' },
-  { id: 'breaks', label: '休憩申請' },
+  { id: 'breaks', label: '申請管理' },
   { id: 'monthly', label: '月次集計' },
   { id: 'excel', label: 'Excel出力' },
 ]
@@ -19,6 +19,7 @@ export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState('staff')
 
   const pendingCount = records.filter(r => r.breakRequest?.status === 'pending').length
+    + records.filter(r => r.clockOutRequest?.status === 'pending').length
 
   return (
     <div className="dashboard">

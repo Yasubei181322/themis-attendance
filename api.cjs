@@ -3,8 +3,10 @@ const { Pool } = require('pg')
 const path = require('path')
 const cors = require('cors')
 const ExcelJS = require('exceljs')
+const crypto = require('crypto')
 
 const app = express()
+app.set('trust proxy', 1)
 const PORT = process.env.PORT || 3737
 
 // DB接続
@@ -51,6 +53,11 @@ async function initDB() {
     `)
     await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS break_start TIMESTAMPTZ')
     await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS break_end TIMESTAMPTZ')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_time TIMESTAMPTZ')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_reason TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_status TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_comment TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_at TIMESTAMPTZ')
     // 初期スタッフ登録
     const { rows } = await client.query('SELECT COUNT(*) FROM staff')
     if (parseInt(rows[0].count) === 0) {
@@ -93,6 +100,13 @@ function rowToRecord(r) {
     } : null,
     breakStart: r.break_start ? r.break_start.toISOString() : null,
     breakEnd: r.break_end ? r.break_end.toISOString() : null,
+    clockOutRequest: r.out_req_status ? {
+      requestedTime: r.out_req_time ? r.out_req_time.toISOString() : null,
+      reason: r.out_req_reason,
+      status: r.out_req_status,
+      adminComment: r.out_req_comment,
+      requestedAt: r.out_req_at ? r.out_req_at.toISOString() : null,
+    } : null,
   }
 }
 
@@ -100,27 +114,113 @@ function generateId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
 }
 
-// ============ API: 管理者認証 ============
+// ============ 認証（署名付き通行証） ============
+const SESSION_HOURS = 12
+const SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256')
+  .update(String(process.env.ADMIN_PASSWORD) + String(process.env.DATABASE_URL)).digest('hex')
+
+function signToken(payload) {
+  const body = Buffer.from(JSON.stringify({ ...payload, exp: Date.now() + SESSION_HOURS * 3600 * 1000 })).toString('base64url')
+  const sig = crypto.createHmac('sha256', SECRET).update(body).digest('base64url')
+  return `${body}.${sig}`
+}
+
+function verifyToken(token) {
+  if (!token) return null
+  const [body, sig] = token.split('.')
+  if (!body || !sig) return null
+  const expected = crypto.createHmac('sha256', SECRET).update(body).digest('base64url')
+  const a = Buffer.from(sig), b = Buffer.from(expected)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString())
+    return p.exp > Date.now() ? p : null
+  } catch { return null }
+}
+
+function requireAuth(req, res, next) {
+  const h = req.headers.authorization || ''
+  const user = verifyToken(h.startsWith('Bearer ') ? h.slice(7) : '')
+  if (!user) return res.status(401).json({ error: 'unauthorized' })
+  req.user = user
+  next()
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user?.type !== 'admin') return res.status(403).json({ error: 'forbidden' })
+  next()
+}
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest()
+  const hb = crypto.createHash('sha256').update(String(b)).digest()
+  return crypto.timingSafeEqual(ha, hb)
+}
+
+// ログイン連続失敗の制限（5回失敗で10分間ロック）
+const attempts = new Map()
+function isLocked(key) {
+  const a = attempts.get(key)
+  return !!(a && a.until && a.until > Date.now())
+}
+function recordFailure(key) {
+  const a = attempts.get(key) || { count: 0, until: 0 }
+  a.count += 1
+  if (a.count >= 5) { a.until = Date.now() + 10 * 60 * 1000; a.count = 0 }
+  attempts.set(key, a)
+}
+
+// ============ API: ログイン ============
 app.post('/api/login-admin', (req, res) => {
+  const key = `${req.ip}|admin`
+  if (isLocked(key)) return res.status(429).json({ error: 'locked' })
   const { password } = req.body
-  if (password && password === process.env.ADMIN_PASSWORD) {
-    res.json({ ok: true })
+  if (password && process.env.ADMIN_PASSWORD && safeEqual(password, process.env.ADMIN_PASSWORD)) {
+    attempts.delete(key)
+    res.json({ token: signToken({ type: 'admin' }) })
   } else {
-    res.status(401).json({ ok: false })
+    recordFailure(key)
+    res.status(401).json({ error: 'invalid' })
   }
 })
 
+app.post('/api/login-staff', async (req, res) => {
+  const { staffId, pin } = req.body
+  const key = `${req.ip}|${staffId}`
+  if (isLocked(key)) return res.status(429).json({ error: 'locked' })
+  const { rows } = await pool.query('SELECT * FROM staff WHERE id=$1 AND active = true', [String(staffId)])
+  if (rows.length === 0 || !pin || !safeEqual(pin, rows[0].pin)) {
+    recordFailure(key)
+    return res.status(401).json({ error: 'invalid' })
+  }
+  attempts.delete(key)
+  const s = rows[0]
+  res.json({
+    token: signToken({ type: 'staff', id: s.id }),
+    staff: { id: s.id, name: s.name, hourlyRate: s.hourly_rate, employmentType: s.employment_type, active: s.active },
+  })
+})
+
 // ============ API: スタッフ ============
-app.get('/api/staff', async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM staff ORDER BY id')
+// ログイン画面用：在籍中スタッフの氏名のみ（PIN・時給は返さない）
+app.get('/api/staff-names', async (req, res) => {
+  const { rows } = await pool.query('SELECT id, name FROM staff WHERE active = true ORDER BY id')
+  res.json(rows.map(r => ({ id: r.id, name: r.name, active: true })))
+})
+
+app.get('/api/staff', requireAuth, async (req, res) => {
+  const isAdmin = req.user.type === 'admin'
+  const { rows } = isAdmin
+    ? await pool.query('SELECT * FROM staff ORDER BY id')
+    : await pool.query('SELECT * FROM staff WHERE id=$1', [req.user.id])
   res.json(rows.map(r => ({
-    id: r.id, name: r.name, pin: r.pin,
+    id: r.id, name: r.name, ...(isAdmin ? { pin: r.pin } : {}),
     hourlyRate: r.hourly_rate, employmentType: r.employment_type,
     active: r.active,
   })))
 })
 
-app.post('/api/staff', async (req, res) => {
+app.post('/api/staff', requireAuth, requireAdmin, async (req, res) => {
   const { id, name, pin, hourlyRate, employmentType } = req.body
   await pool.query(
     'INSERT INTO staff (id, name, pin, hourly_rate, employment_type, active) VALUES ($1,$2,$3,$4,$5,true)',
@@ -129,7 +229,7 @@ app.post('/api/staff', async (req, res) => {
   res.json({ id, name, pin, hourlyRate, employmentType, active: true })
 })
 
-app.put('/api/staff/:id', async (req, res) => {
+app.put('/api/staff/:id', requireAuth, requireAdmin, async (req, res) => {
   const { name, pin, hourlyRate, employmentType, active } = req.body
   await pool.query(
     'UPDATE staff SET name=$1, pin=$2, hourly_rate=$3, employment_type=$4, active=$5 WHERE id=$6',
@@ -138,66 +238,125 @@ app.put('/api/staff/:id', async (req, res) => {
   res.json({ id: req.params.id, name, pin, hourlyRate, employmentType, active: active !== false })
 })
 
-app.delete('/api/staff/:id', async (req, res) => {
+app.delete('/api/staff/:id', requireAuth, requireAdmin, async (req, res) => {
   await pool.query('DELETE FROM staff WHERE id=$1', [req.params.id])
   res.json({ ok: true })
 })
 
 // ============ API: 勤怠記録 ============
-app.get('/api/records', async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM records ORDER BY clock_in DESC')
+// 打刻時刻：端末の時刻が直近15分以内ならそれを採用し、それ以外はサーバー時刻にする
+function punchTime(iso) {
+  const t = iso ? new Date(iso).getTime() : NaN
+  const now = Date.now()
+  if (!Number.isNaN(t) && t <= now + 120000 && t >= now - 900000) return new Date(t)
+  return new Date(now)
+}
+
+app.get('/api/records', requireAuth, async (req, res) => {
+  const { rows } = req.user.type === 'admin'
+    ? await pool.query('SELECT * FROM records ORDER BY clock_in DESC')
+    : await pool.query('SELECT * FROM records WHERE staff_id=$1 ORDER BY clock_in DESC', [req.user.id])
   res.json(rows.map(rowToRecord))
 })
 
-app.post('/api/records', async (req, res) => {
-  const { staffId, clockIn } = req.body
+app.post('/api/records', requireAuth, async (req, res) => {
+  const isAdmin = req.user.type === 'admin'
+  const b = req.body
+  const staffId = isAdmin ? String(b.staffId) : req.user.id
+  const clockOut = isAdmin && b.clockOut ? new Date(b.clockOut) : null
+  // 退勤のない（出勤中の）記録は、同じスタッフに1件まで
+  if (!clockOut) {
+    const { rows: open } = await pool.query('SELECT id FROM records WHERE staff_id=$1 AND clock_out IS NULL', [staffId])
+    if (open.length > 0) return res.status(409).json({ error: 'already clocked in' })
+  }
   const id = generateId()
+  const clockIn = isAdmin ? new Date(b.clockIn) : punchTime(b.clockIn)
   await pool.query(
-    'INSERT INTO records (id, staff_id, clock_in) VALUES ($1,$2,$3)',
-    [id, staffId, clockIn]
+    `INSERT INTO records (id, staff_id, clock_in, clock_out, transportation_fee, transportation_round_trip, note, break_start, break_end)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [id, staffId, clockIn, clockOut,
+      isAdmin ? (b.transportationFee ?? 0) : 0, isAdmin ? (b.transportationRoundTrip ?? 0) : 0,
+      isAdmin ? (b.note ?? '') : '',
+      isAdmin && b.breakStart ? new Date(b.breakStart) : null, isAdmin && b.breakEnd ? new Date(b.breakEnd) : null]
   )
-  res.json(rowToRecord({ id, staff_id: staffId, clock_in: new Date(clockIn), clock_out: null,
-    transportation_fee: 0, transportation_round_trip: 0, note: '', break_req_status: null }))
+  const { rows } = await pool.query('SELECT * FROM records WHERE id=$1', [id])
+  res.json(rowToRecord(rows[0]))
 })
 
-app.put('/api/records/:id', async (req, res) => {
-  const { clockIn, clockOut, transportationFee, transportationRoundTrip, note,
-    breakRequest, breakStart, breakEnd } = req.body
+app.put('/api/records/:id', requireAuth, async (req, res) => {
+  const { rows: found } = await pool.query('SELECT * FROM records WHERE id=$1', [req.params.id])
+  if (found.length === 0) return res.status(404).json({ error: 'not found' })
+  const cur = found[0]
+  const isStaff = req.user.type === 'staff'
+  if (isStaff && cur.staff_id !== req.user.id) return res.status(403).json({ error: 'forbidden' })
+  const b = req.body
+  const has = k => Object.prototype.hasOwnProperty.call(b, k)
+  // 送られてきた項目だけ更新し、送られていない項目は現在の値を保つ
+  let clockInVal = b.clockIn ? new Date(b.clockIn) : cur.clock_in
+  let clockOutVal = has('clockOut') ? (b.clockOut ? new Date(b.clockOut) : null) : cur.clock_out
+  let breakStartVal = has('breakStart') ? (b.breakStart ? new Date(b.breakStart) : null) : cur.break_start
+  let breakEndVal = has('breakEnd') ? (b.breakEnd ? new Date(b.breakEnd) : null) : cur.break_end
+  let br = has('breakRequest') ? b.breakRequest : undefined
+  let or = has('clockOutRequest') ? b.clockOutRequest : undefined
+
+  // スタッフ本人が変えられるのは、打刻（未入力の項目に1回だけ）・交通費・備考・各種の申請登録のみ
+  if (isStaff) {
+    clockInVal = cur.clock_in
+    clockOutVal = has('clockOut') && b.clockOut && !cur.clock_out ? punchTime(b.clockOut) : cur.clock_out
+    breakStartVal = has('breakStart') && b.breakStart && !cur.break_start ? punchTime(b.breakStart) : cur.break_start
+    breakEndVal = has('breakEnd') && b.breakEnd && !cur.break_end && cur.break_start ? punchTime(b.breakEnd) : cur.break_end
+    const canRequest = st => !st || st === 'rejected'
+    if (br !== undefined) {
+      const m = Number(br?.requestedBreakMinutes)
+      const ok = br && br.status === 'pending' && canRequest(cur.break_req_status)
+        && Number.isInteger(m) && m >= 0 && m <= 480 && String(br.reason || '').trim()
+      if (!ok) br = undefined
+      else br = { ...br, requestedBreakMinutes: m, reason: String(br.reason).slice(0, 500), adminComment: null, requestedAt: new Date().toISOString() }
+    }
+    if (or !== undefined) {
+      const t = new Date(or?.requestedTime)
+      const ok = or && or.status === 'pending' && canRequest(cur.out_req_status)
+        && !Number.isNaN(t.getTime()) && t > cur.clock_in && t.getTime() <= Date.now() + 120000
+        && String(or.reason || '').trim()
+      if (!ok) or = undefined
+      else or = { ...or, requestedTime: t.toISOString(), reason: String(or.reason).slice(0, 500), adminComment: null, requestedAt: new Date().toISOString() }
+    }
+  }
   await pool.query(`
     UPDATE records SET
-      clock_in = COALESCE($1, clock_in),
-      clock_out = $2,
-      transportation_fee = COALESCE($3, transportation_fee),
-      transportation_round_trip = COALESCE($4, transportation_round_trip),
-      note = COALESCE($5, note),
-      break_req_minutes = $6,
-      break_req_reason = $7,
-      break_req_status = $8,
-      break_req_comment = $9,
-      break_req_at = $10,
-      break_start = $12,
-      break_end = $13
-    WHERE id = $11
+      clock_in = $1, clock_out = $2,
+      transportation_fee = $3, transportation_round_trip = $4, note = $5,
+      break_req_minutes = $6, break_req_reason = $7, break_req_status = $8,
+      break_req_comment = $9, break_req_at = $10,
+      break_start = $11, break_end = $12,
+      out_req_time = $13, out_req_reason = $14, out_req_status = $15,
+      out_req_comment = $16, out_req_at = $17
+    WHERE id = $18
   `, [
-    clockIn || null,
-    clockOut !== undefined ? clockOut : undefined,
-    transportationFee !== undefined ? transportationFee : null,
-    transportationRoundTrip !== undefined ? transportationRoundTrip : null,
-    note !== undefined ? note : null,
-    breakRequest?.requestedBreakMinutes ?? null,
-    breakRequest?.reason ?? null,
-    breakRequest?.status ?? null,
-    breakRequest?.adminComment ?? null,
-    breakRequest?.requestedAt ?? null,
+    clockInVal,
+    clockOutVal,
+    has('transportationFee') ? (b.transportationFee ?? 0) : cur.transportation_fee,
+    has('transportationRoundTrip') ? (b.transportationRoundTrip ?? 0) : cur.transportation_round_trip,
+    has('note') ? (b.note ?? '') : cur.note,
+    br === undefined ? cur.break_req_minutes : (br?.requestedBreakMinutes ?? null),
+    br === undefined ? cur.break_req_reason : (br?.reason ?? null),
+    br === undefined ? cur.break_req_status : (br?.status ?? null),
+    br === undefined ? cur.break_req_comment : (br?.adminComment ?? null),
+    br === undefined ? cur.break_req_at : (br?.requestedAt ?? null),
+    breakStartVal,
+    breakEndVal,
+    or === undefined ? cur.out_req_time : (or?.requestedTime ?? null),
+    or === undefined ? cur.out_req_reason : (or?.reason ?? null),
+    or === undefined ? cur.out_req_status : (or?.status ?? null),
+    or === undefined ? cur.out_req_comment : (or?.adminComment ?? null),
+    or === undefined ? cur.out_req_at : (or?.requestedAt ?? null),
     req.params.id,
-    breakStart || null,
-    breakEnd || null,
   ])
   const { rows } = await pool.query('SELECT * FROM records WHERE id=$1', [req.params.id])
   res.json(rowToRecord(rows[0]))
 })
 
-app.delete('/api/records/:id', async (req, res) => {
+app.delete('/api/records/:id', requireAuth, requireAdmin, async (req, res) => {
   await pool.query('DELETE FROM records WHERE id=$1', [req.params.id])
   res.json({ ok: true })
 })
@@ -211,8 +370,8 @@ function toHHMM(mins) {
 }
 
 function calcBreakMins(r) {
+  if (r.break_req_status === 'approved') return r.break_req_minutes ?? 0
   if (r.break_start && r.break_end) return Math.round((new Date(r.break_end) - new Date(r.break_start)) / 60000)
-  if (r.break_req_status === 'approved') return r.break_req_minutes || 0
   if (r.clock_in && r.clock_out) {
     const gross = (new Date(r.clock_out) - new Date(r.clock_in)) / 60000
     return gross > 480 ? 60 : gross > 360 ? 45 : 0
@@ -238,7 +397,7 @@ function calcLateNightMins(r) {
   return mins
 }
 
-app.get('/api/export/monthly', async (req, res) => {
+app.get('/api/export/monthly', requireAuth, requireAdmin, async (req, res) => {
   const year  = parseInt(req.query.year)
   const month = parseInt(req.query.month)
   if (!year || !month) return res.status(400).json({ error: 'year/month required' })

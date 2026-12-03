@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { getAuthToken } from '../../contexts/AppContext.jsx'
 
 export default function ExcelExport() {
   const now = new Date()
@@ -9,7 +10,9 @@ export default function ExcelExport() {
   async function handleDownload() {
     setLoading(true)
     try {
-      const res = await fetch(`/api/export/monthly?year=${year}&month=${month}`)
+      const res = await fetch(`/api/export/monthly?year=${year}&month=${month}`, {
+        headers: { Authorization: `Bearer ${getAuthToken()}` },
+      })
       if (!res.ok) throw new Error('エラーが発生しました')
       const blob = await res.blob()
       const url  = URL.createObjectURL(blob)

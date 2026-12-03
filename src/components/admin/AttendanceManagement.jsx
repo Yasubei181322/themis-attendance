@@ -55,10 +55,26 @@ export default function AttendanceManagement() {
     }
   }
 
+  // 同じスタッフの他の記録と勤務時間が重なっていないか（退勤なしは「出勤中」として扱う）
+  function hasOverlap(staffId, clockInIso, clockOutIso, excludeId) {
+    const start = new Date(clockInIso).getTime()
+    const end = clockOutIso ? new Date(clockOutIso).getTime() : Infinity
+    return records.some(r => {
+      if (r.id === excludeId || r.staffId !== staffId) return false
+      const s = new Date(r.clockIn).getTime()
+      const e = r.clockOut ? new Date(r.clockOut).getTime() : Infinity
+      return start < e && s < end
+    })
+  }
+  const OVERLAP_MSG = '同じスタッフの他の勤務記録と時間が重なっています。日付・時刻を確認してください（退勤が空欄の記録は「出勤中」として扱われます）'
+
   function saveEdit(id) {
     const err = validateTimes(editData)
     if (err) { alert(err); return }
-    updateRecord(id, toFields(editData))
+    const fields = toFields(editData)
+    const target = records.find(r => r.id === id)
+    if (target && hasOverlap(target.staffId, fields.clockIn, fields.clockOut, id)) { alert(OVERLAP_MSG); return }
+    updateRecord(id, fields)
     setEditingId(null)
   }
 
@@ -71,7 +87,9 @@ export default function AttendanceManagement() {
     if (!addData.staffId) { alert('スタッフを選択してください'); return }
     const err = validateTimes(addData)
     if (err) { alert(err); return }
-    addRecord(addData.staffId, toFields(addData))
+    const fields = toFields(addData)
+    if (hasOverlap(addData.staffId, fields.clockIn, fields.clockOut, null)) { alert(OVERLAP_MSG); return }
+    addRecord(addData.staffId, fields)
     const d = new Date(addData.clockIn)
     setFilterYear(d.getFullYear())
     setFilterMonth(d.getMonth() + 1)
