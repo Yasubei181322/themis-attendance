@@ -264,21 +264,40 @@ app.post('/api/records', requireAuth, async (req, res) => {
   const b = req.body
   const staffId = isAdmin ? String(b.staffId) : req.user.id
   const clockOut = isAdmin && b.clockOut ? new Date(b.clockOut) : null
+  // 端末が付けた登録番号。同じ番号の再送は「登録済みの記録」を返すだけにして、二重登録を防ぐ
+  const clientId = typeof b.clientId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.clientId) ? b.clientId : null
+  const findExisting = async () => {
+    if (!clientId) return null
+    const { rows: ex } = await pool.query('SELECT * FROM records WHERE id=$1', [clientId])
+    return ex[0] || null
+  }
+  const dup = await findExisting()
+  if (dup) {
+    if (dup.staff_id !== staffId) return res.status(403).json({ error: 'forbidden' })
+    return res.json(rowToRecord(dup))
+  }
   // 退勤のない（出勤中の）記録は、同じスタッフに1件まで
   if (!clockOut) {
     const { rows: open } = await pool.query('SELECT id FROM records WHERE staff_id=$1 AND clock_out IS NULL', [staffId])
     if (open.length > 0) return res.status(409).json({ error: 'already clocked in' })
   }
-  const id = generateId()
+  const id = clientId || generateId()
   const clockIn = isAdmin ? new Date(b.clockIn) : punchTime(b.clockIn)
-  await pool.query(
-    `INSERT INTO records (id, staff_id, clock_in, clock_out, transportation_fee, transportation_round_trip, note, break_start, break_end)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [id, staffId, clockIn, clockOut,
-      isAdmin ? (b.transportationFee ?? 0) : 0, isAdmin ? (b.transportationRoundTrip ?? 0) : 0,
-      isAdmin ? (b.note ?? '') : '',
-      isAdmin && b.breakStart ? new Date(b.breakStart) : null, isAdmin && b.breakEnd ? new Date(b.breakEnd) : null]
-  )
+  try {
+    await pool.query(
+      `INSERT INTO records (id, staff_id, clock_in, clock_out, transportation_fee, transportation_round_trip, note, break_start, break_end)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [id, staffId, clockIn, clockOut,
+        isAdmin ? (b.transportationFee ?? 0) : 0, isAdmin ? (b.transportationRoundTrip ?? 0) : 0,
+        isAdmin ? (b.note ?? '') : '',
+        isAdmin && b.breakStart ? new Date(b.breakStart) : null, isAdmin && b.breakEnd ? new Date(b.breakEnd) : null]
+    )
+  } catch (e) {
+    // 同じ登録番号が同時に届いた場合は、先に入った記録を返す
+    const again = await findExisting()
+    if (again && again.staff_id === staffId) return res.json(rowToRecord(again))
+    throw e
+  }
   const { rows } = await pool.query('SELECT * FROM records WHERE id=$1', [id])
   res.json(rowToRecord(rows[0]))
 })

@@ -14,11 +14,20 @@ async function api(path, method = 'GET', body, token = authToken) {
   const headers = {}
   if (body) headers['Content-Type'] = 'application/json'
   if (token) headers.Authorization = `Bearer ${token}`
-  const res = await fetch('/api' + path, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  // サーバーが止まったまま応答しない場合に備え、40秒で打ち切る（打刻側で再送する）
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 40000)
+  let res
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    })
+  } finally {
+    clearTimeout(timer)
+  }
   if (res.status === 401 && token && token === authToken && onUnauthorized) onUnauthorized()
   if (!res.ok) {
     const err = new Error(await res.text())
@@ -194,11 +203,85 @@ export function AppProvider({ children }) {
     return () => { onUnauthorized = null }
   }, [])
 
-  // ===== 打刻 =====
+  // ===== 打刻（スタッフ本人）=====
+  // サーバーへの保存を確認してから「完了」と表示する。
+  // 通信エラーは自動で再送し、それでも失敗したら警告と「再試行」ボタンを出す。
+  // 出勤は端末が付けた登録番号、退勤・休憩は「未入力の項目にだけ1回」というサーバー規則により、
+  // 再送しても二重登録にならない。
+  const [punchState, setPunchState] = useState(null)
+  const punchBusyRef = useRef(false)
+  const punchTimerRef = useRef(null)
+
+  function isRetryable(e) { return !e.status || e.status >= 500 || e.status === 429 }
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+  function applyServerRecord(rec) {
+    const cur = recordsRef.current
+    setRecordsNow(cur.some(r => r.id === rec.id) ? cur.map(r => r.id === rec.id ? rec : r) : [...cur, rec])
+  }
+
+  function runPunch(label, send) {
+    if (punchBusyRef.current) return
+    punchBusyRef.current = true
+    clearTimeout(punchTimerRef.current)
+    const tok = authToken
+    async function attempt() {
+      setPunchState({ status: 'saving', label, slow: false })
+      const slowTimer = setTimeout(() => setPunchState(s => s && s.status === 'saving' ? { ...s, slow: true } : s), 5000)
+      pendingRef.current += 1
+      try {
+        let lastErr
+        for (let i = 0; i < 3; i++) {
+          try {
+            const rec = await send(tok)
+            applyServerRecord(rec)
+            setPunchState({ status: 'ok', label, time: new Date().toISOString() })
+            punchBusyRef.current = false
+            punchTimerRef.current = setTimeout(() => setPunchState(null), 8000)
+            return
+          } catch (e) {
+            lastErr = e
+            if (!isRetryable(e)) break
+            if (i < 2) await sleep(2000 * (i + 1))
+          }
+        }
+        if (lastErr.status === 409 || lastErr.status === 403 || lastErr.status === 404) {
+          // 内容が食い違っている：最新の状態を取り直して、再試行はさせない
+          punchBusyRef.current = false
+          setPunchState({ status: 'error', label, fatal: true,
+            message: 'すでに記録があるため登録できませんでした。画面を更新して内容を確認してください。' })
+          await resyncRecords()
+        } else {
+          setPunchState({ status: 'error', label, retry: attempt,
+            message: '通信できず、保存できていません。電波の良い場所で「もう一度保存する」を押してください。' })
+        }
+      } finally {
+        clearTimeout(slowTimer)
+        pendingRef.current -= 1
+      }
+    }
+    attempt()
+  }
+
+  function dismissPunch() {
+    clearTimeout(punchTimerRef.current)
+    punchBusyRef.current = false
+    setPunchState(null)
+    resyncRecords()
+  }
+
   function clockIn(staffId) {
     const existing = recordsRef.current.find(r => r.staffId === staffId && !r.clockOut)
     if (existing) return false
-    createRecord(staffId, new Date().toISOString())
+    if (!USE_API) { createRecord(staffId, new Date().toISOString()); return true }
+    const body = { staffId, clockIn: new Date().toISOString(), clientId: 'p' + generateId() }
+    runPunch('出勤', tok => api('/records', 'POST', body, tok))
+    return true
+  }
+
+  function punchPatch(record, updates, label) {
+    if (!USE_API) return patchRecord(record.id, updates)
+    runPunch(label, tok => api(`/records/${record.id}`, 'PUT', updates, tok))
     return true
   }
 
@@ -247,7 +330,7 @@ export function AppProvider({ children }) {
   function clockOut(staffId) {
     const record = recordsRef.current.find(r => r.staffId === staffId && !r.clockOut)
     if (!record) return false
-    return patchRecord(record.id, { clockOut: new Date().toISOString() })
+    return punchPatch(record, { clockOut: new Date().toISOString() }, '退勤')
   }
 
   function updateRecord(recordId, updates) {
@@ -342,13 +425,13 @@ export function AppProvider({ children }) {
   function startBreak(staffId) {
     const record = recordsRef.current.find(r => r.staffId === staffId && !r.clockOut)
     if (!record || record.breakStart) return false
-    return patchRecord(record.id, { breakStart: new Date().toISOString() })
+    return punchPatch(record, { breakStart: new Date().toISOString() }, '休憩開始')
   }
 
   function endBreak(staffId) {
     const record = recordsRef.current.find(r => r.staffId === staffId && !r.clockOut)
     if (!record || !record.breakStart || record.breakEnd) return false
-    return patchRecord(record.id, { breakEnd: new Date().toISOString() })
+    return punchPatch(record, { breakEnd: new Date().toISOString() }, '休憩終了')
   }
 
   async function deleteStaff(staffId) {
@@ -394,8 +477,42 @@ export function AppProvider({ children }) {
       submitClockOutRequest, approveClockOutRequest, rejectClockOutRequest,
       updateStaff, addStaff, deleteStaff, retireStaff, reactivateStaff, startBreak, endBreak,
       getStaff, getStaffRecords, getActiveRecord,
+      punchBusy: !!punchState,
     }}>
       {children}
+      {punchState && (
+        <div className="punch-overlay" role="alertdialog" aria-live="assertive">
+          <div className={`punch-box punch-${punchState.status}`}>
+            {punchState.status === 'saving' && (
+              <>
+                <div className="punch-title">{punchState.label}を保存中です…</div>
+                <div className="punch-text">
+                  {punchState.slow
+                    ? 'サーバーを起動しています。最大1分ほどかかることがあります。この画面のままお待ちください。'
+                    : 'このままお待ちください。'}
+                </div>
+              </>
+            )}
+            {punchState.status === 'ok' && (
+              <>
+                <div className="punch-title">✓ {punchState.label}を保存しました</div>
+                <div className="punch-text">
+                  {new Date(punchState.time).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} に保存を確認しました。
+                </div>
+                <button className="btn btn-primary" onClick={dismissPunch}>閉じる</button>
+              </>
+            )}
+            {punchState.status === 'error' && (
+              <>
+                <div className="punch-title">⚠ {punchState.label}は保存されていません</div>
+                <div className="punch-text">{punchState.message}</div>
+                {punchState.retry && <button className="btn btn-primary" onClick={punchState.retry}>もう一度保存する</button>}
+                <button className="btn btn-ghost" onClick={dismissPunch}>閉じる</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {saving && <div className="saving-badge">保存中…（このまま少しお待ちください）</div>}
     </AppContext.Provider>
   )
