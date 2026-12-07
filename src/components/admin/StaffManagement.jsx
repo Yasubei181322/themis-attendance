@@ -6,12 +6,12 @@ export default function StaffManagement() {
   const [editingId, setEditingId] = useState(null)
   const [editData, setEditData] = useState({})
   const [showAdd, setShowAdd] = useState(false)
-  const [newStaff, setNewStaff] = useState({ name: '', pin: '', hourlyRate: 1300, employmentType: 'parttime' })
+  const [newStaff, setNewStaff] = useState({ name: '', kana: '', pin: '', hourlyRate: 1300, employmentType: 'parttime' })
   const [addError, setAddError] = useState('')
 
   function startEdit(staff) {
     setEditingId(staff.id)
-    setEditData({ name: staff.name, pin: staff.pin, hourlyRate: staff.hourlyRate, employmentType: staff.employmentType })
+    setEditData({ name: staff.name, kana: staff.kana || '', pin: staff.pin, hourlyRate: staff.hourlyRate, employmentType: staff.employmentType })
   }
 
   function saveEdit(id) {
@@ -19,7 +19,7 @@ export default function StaffManagement() {
     if (editData.pin.length !== 4 || !/^\d{4}$/.test(editData.pin)) { alert('PINは4桁の数字で入力してください'); return }
     const rate = parseInt(editData.hourlyRate)
     if (rate < 1000 || rate > 3000) { alert('時給は1000〜3000円の範囲で入力してください'); return }
-    updateStaff(id, { name: editData.name, pin: editData.pin, hourlyRate: rate, employmentType: editData.employmentType })
+    updateStaff(id, { name: editData.name, kana: editData.kana.trim(), pin: editData.pin, hourlyRate: rate, employmentType: editData.employmentType })
     setEditingId(null)
   }
 
@@ -30,8 +30,8 @@ export default function StaffManagement() {
     if (!/^\d{4}$/.test(newStaff.pin)) { setAddError('PINは4桁の数字で入力してください'); return }
     const rate = parseInt(newStaff.hourlyRate)
     if (rate < 1000 || rate > 3000) { setAddError('時給は1000〜3000円で入力してください'); return }
-    addStaff({ name: newStaff.name.trim(), pin: newStaff.pin, hourlyRate: rate, employmentType: newStaff.employmentType })
-    setNewStaff({ name: '', pin: '', hourlyRate: 1300, employmentType: 'parttime' })
+    addStaff({ name: newStaff.name.trim(), kana: newStaff.kana.trim(), pin: newStaff.pin, hourlyRate: rate, employmentType: newStaff.employmentType })
+    setNewStaff({ name: '', kana: '', pin: '', hourlyRate: 1300, employmentType: 'parttime' })
     setShowAdd(false)
   }
 
@@ -51,6 +51,10 @@ export default function StaffManagement() {
             <div className="form-group">
               <label>氏名</label>
               <input type="text" value={newStaff.name} onChange={e => setNewStaff(p => ({...p, name: e.target.value}))} />
+            </div>
+            <div className="form-group">
+              <label>ふりがな（五十音順に使います）</label>
+              <input type="text" value={newStaff.kana} onChange={e => setNewStaff(p => ({...p, kana: e.target.value}))} />
             </div>
             <div className="form-group">
               <label>PINコード（4桁）</label>
@@ -81,6 +85,7 @@ export default function StaffManagement() {
           <tr>
             <th>ID</th>
             <th>氏名</th>
+            <th>ふりがな</th>
             <th>PIN</th>
             <th>時給</th>
             <th>契約形態</th>
@@ -95,6 +100,7 @@ export default function StaffManagement() {
               {editingId === staff.id ? (
                 <>
                   <td><input type="text" value={editData.name} onChange={e => setEditData(p=>({...p,name:e.target.value}))} className="inline-input" /></td>
+                  <td><input type="text" value={editData.kana} onChange={e => setEditData(p=>({...p,kana:e.target.value}))} className="inline-input" placeholder="ふりがな" /></td>
                   <td><input type="text" maxLength="4" value={editData.pin} onChange={e => setEditData(p=>({...p,pin:e.target.value}))} className="inline-input" style={{width:60}} /></td>
                   <td><input type="number" min="1000" max="3000" value={editData.hourlyRate} onChange={e => setEditData(p=>({...p,hourlyRate:e.target.value}))} className="inline-input" style={{width:80}} /></td>
                   <td>
@@ -112,6 +118,7 @@ export default function StaffManagement() {
               ) : (
                 <>
                   <td>{staff.name}</td>
+                  <td className="muted">{staff.kana || '未入力'}</td>
                   <td className="pin-cell">{'●'.repeat(4)}</td>
                   <td><strong>{staff.hourlyRate.toLocaleString()}円</strong></td>
                   <td><span className={`emp-badge ${staff.employmentType}`}>{staff.employmentType === 'parttime' ? 'パートタイムワーカー・アルバイト' : '業務委託'}</span></td>

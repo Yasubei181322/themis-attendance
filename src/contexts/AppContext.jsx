@@ -470,7 +470,9 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      staffList, records, currentUser,
+      // 画面の一覧はすべて五十音順（ふりがな未入力の人は氏名で並べる）
+      staffList: [...staffList].sort((a, b) => (a.kana || a.name).localeCompare(b.kana || b.name, 'ja')),
+      records, currentUser,
       loginStaff, loginAdmin, logout,
       clockIn, clockOut, addRecord, updateRecord, deleteRecord,
       submitBreakRequest, approveBreakRequest, rejectBreakRequest,

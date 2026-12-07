@@ -33,6 +33,7 @@ async function initDB() {
       )
     `)
     await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true')
+    await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS kana TEXT')
     await client.query(`
       CREATE TABLE IF NOT EXISTS records (
         id TEXT PRIMARY KEY,
@@ -70,7 +71,7 @@ async function initDB() {
       ]
       for (const s of initial) {
         await client.query(
-          'INSERT INTO staff VALUES ($1,$2,$3,$4,$5)',
+          'INSERT INTO staff (id, name, pin, hourly_rate, employment_type) VALUES ($1,$2,$3,$4,$5)',
           s
         )
       }
@@ -151,6 +152,11 @@ function requireAdmin(req, res, next) {
   next()
 }
 
+// 五十音順（ふりがな未入力の人は氏名で並べる）
+function sortByKana(list) {
+  return [...list].sort((a, b) => (a.kana || a.name).localeCompare(b.kana || b.name, 'ja'))
+}
+
 function safeEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a)).digest()
   const hb = crypto.createHash('sha256').update(String(b)).digest()
@@ -197,15 +203,15 @@ app.post('/api/login-staff', async (req, res) => {
   const s = rows[0]
   res.json({
     token: signToken({ type: 'staff', id: s.id }),
-    staff: { id: s.id, name: s.name, hourlyRate: s.hourly_rate, employmentType: s.employment_type, active: s.active },
+    staff: { id: s.id, name: s.name, kana: s.kana || '', hourlyRate: s.hourly_rate, employmentType: s.employment_type, active: s.active },
   })
 })
 
 // ============ API: スタッフ ============
 // ログイン画面用：在籍中スタッフの氏名のみ（PIN・時給は返さない）
 app.get('/api/staff-names', async (req, res) => {
-  const { rows } = await pool.query('SELECT id, name FROM staff WHERE active = true ORDER BY id')
-  res.json(rows.map(r => ({ id: r.id, name: r.name, active: true })))
+  const { rows } = await pool.query('SELECT id, name, kana FROM staff WHERE active = true ORDER BY id')
+  res.json(sortByKana(rows).map(r => ({ id: r.id, name: r.name, kana: r.kana || '', active: true })))
 })
 
 app.get('/api/staff', requireAuth, async (req, res) => {
@@ -214,26 +220,26 @@ app.get('/api/staff', requireAuth, async (req, res) => {
     ? await pool.query('SELECT * FROM staff ORDER BY id')
     : await pool.query('SELECT * FROM staff WHERE id=$1', [req.user.id])
   res.json(rows.map(r => ({
-    id: r.id, name: r.name, ...(isAdmin ? { pin: r.pin } : {}),
+    id: r.id, name: r.name, kana: r.kana || '', ...(isAdmin ? { pin: r.pin } : {}),
     hourlyRate: r.hourly_rate, employmentType: r.employment_type,
     active: r.active,
   })))
 })
 
 app.post('/api/staff', requireAuth, requireAdmin, async (req, res) => {
-  const { id, name, pin, hourlyRate, employmentType } = req.body
+  const { id, name, pin, hourlyRate, employmentType, kana = '' } = req.body
   await pool.query(
-    'INSERT INTO staff (id, name, pin, hourly_rate, employment_type, active) VALUES ($1,$2,$3,$4,$5,true)',
-    [id, name, pin, hourlyRate, employmentType]
+    'INSERT INTO staff (id, name, pin, hourly_rate, employment_type, active, kana) VALUES ($1,$2,$3,$4,$5,true,$6)',
+    [id, name, pin, hourlyRate, employmentType, kana]
   )
-  res.json({ id, name, pin, hourlyRate, employmentType, active: true })
+  res.json({ id, name, kana, pin, hourlyRate, employmentType, active: true })
 })
 
 app.put('/api/staff/:id', requireAuth, requireAdmin, async (req, res) => {
-  const { name, pin, hourlyRate, employmentType, active } = req.body
+  const { name, pin, hourlyRate, employmentType, active, kana } = req.body
   await pool.query(
-    'UPDATE staff SET name=$1, pin=$2, hourly_rate=$3, employment_type=$4, active=$5 WHERE id=$6',
-    [name, pin, hourlyRate, employmentType, active !== false, req.params.id]
+    'UPDATE staff SET name=$1, pin=$2, hourly_rate=$3, employment_type=$4, active=$5, kana=COALESCE($7, kana) WHERE id=$6',
+    [name, pin, hourlyRate, employmentType, active !== false, req.params.id, kana ?? null]
   )
   res.json({ id: req.params.id, name, pin, hourlyRate, employmentType, active: active !== false })
 })
@@ -421,7 +427,7 @@ app.get('/api/export/monthly', requireAuth, requireAdmin, async (req, res) => {
   const month = parseInt(req.query.month)
   if (!year || !month) return res.status(400).json({ error: 'year/month required' })
 
-  const { rows: staffList } = await pool.query('SELECT * FROM staff ORDER BY id')
+  const staffList = sortByKana((await pool.query('SELECT * FROM staff ORDER BY id')).rows)
   const { rows: records }   = await pool.query(
     'SELECT * FROM records WHERE clock_in >= $1 AND clock_in < $2',
     [new Date(year, month - 1, 1), new Date(year, month, 1)]
