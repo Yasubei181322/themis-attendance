@@ -34,9 +34,9 @@ async function initDB() {
     `)
     await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true')
     await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS kana TEXT')
-    // 在籍者のふりがな（名字）の初期値。未入力の場合にだけ入れる
-    for (const [id, kana] of [['staff012', 'かなや'], ['staff013', 'かわい'], ['staff007', 'とみなが'], ['staff008', 'にしむら'], ['staff010', 'はた']]) {
-      await client.query("UPDATE staff SET kana=$1 WHERE id=$2 AND (kana IS NULL OR kana='')", [kana, id])
+    // 在籍者のふりがなの初期値。未入力か、名字だけの場合にだけ入れる（手で直した値は残す）
+    for (const [id, sei, mei] of [['staff012', 'かなや', 'さおり'], ['staff013', 'かわい', 'ひろこ'], ['staff007', 'とみなが', 'まみ'], ['staff008', 'にしむら', 'さとみ'], ['staff010', 'はた', 'しおり']]) {
+      await client.query("UPDATE staff SET kana=$1 WHERE id=$2 AND (kana IS NULL OR kana='' OR kana=$3)", [`${sei}　${mei}`, id, sei])
     }
     await client.query(`
       CREATE TABLE IF NOT EXISTS records (
