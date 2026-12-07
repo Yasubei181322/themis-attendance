@@ -34,6 +34,8 @@ async function initDB() {
     `)
     await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true')
     await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS kana TEXT')
+    await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS join_date TEXT')
+    await client.query('ALTER TABLE staff ADD COLUMN IF NOT EXISTS retire_date TEXT')
     // 金谷さんの読みの訂正（以前に入れた「かなや」を置き換える）
     await client.query("UPDATE staff SET kana='かなたに・さおり' WHERE id='staff012' AND kana IN ('かなや', 'かなや　さおり', 'かなや・さおり')")
     // 在籍者のふりがなの初期値。未入力か、名字だけの場合にだけ入れる（手で直した値は残す）
@@ -226,26 +228,26 @@ app.get('/api/staff', requireAuth, async (req, res) => {
     ? await pool.query('SELECT * FROM staff ORDER BY id')
     : await pool.query('SELECT * FROM staff WHERE id=$1', [req.user.id])
   res.json(rows.map(r => ({
-    id: r.id, name: r.name, kana: r.kana || '', ...(isAdmin ? { pin: r.pin } : {}),
+    id: r.id, name: r.name, kana: r.kana || '', ...(isAdmin ? { pin: r.pin, joinDate: r.join_date || '', retireDate: r.retire_date || '' } : {}),
     hourlyRate: r.hourly_rate, employmentType: r.employment_type,
     active: r.active,
   })))
 })
 
 app.post('/api/staff', requireAuth, requireAdmin, async (req, res) => {
-  const { id, name, pin, hourlyRate, employmentType, kana = '' } = req.body
+  const { id, name, pin, hourlyRate, employmentType, kana = '', joinDate = '', retireDate = '' } = req.body
   await pool.query(
-    'INSERT INTO staff (id, name, pin, hourly_rate, employment_type, active, kana) VALUES ($1,$2,$3,$4,$5,true,$6)',
-    [id, name, pin, hourlyRate, employmentType, kana]
+    'INSERT INTO staff (id, name, pin, hourly_rate, employment_type, active, kana, join_date, retire_date) VALUES ($1,$2,$3,$4,$5,true,$6,$7,$8)',
+    [id, name, pin, hourlyRate, employmentType, kana, joinDate, retireDate]
   )
-  res.json({ id, name, kana, pin, hourlyRate, employmentType, active: true })
+  res.json({ id, name, kana, joinDate, retireDate, pin, hourlyRate, employmentType, active: true })
 })
 
 app.put('/api/staff/:id', requireAuth, requireAdmin, async (req, res) => {
-  const { name, pin, hourlyRate, employmentType, active, kana } = req.body
+  const { name, pin, hourlyRate, employmentType, active, kana, joinDate, retireDate } = req.body
   await pool.query(
-    'UPDATE staff SET name=$1, pin=$2, hourly_rate=$3, employment_type=$4, active=$5, kana=COALESCE($7, kana) WHERE id=$6',
-    [name, pin, hourlyRate, employmentType, active !== false, req.params.id, kana ?? null]
+    'UPDATE staff SET name=$1, pin=$2, hourly_rate=$3, employment_type=$4, active=$5, kana=COALESCE($7, kana), join_date=COALESCE($8, join_date), retire_date=COALESCE($9, retire_date) WHERE id=$6',
+    [name, pin, hourlyRate, employmentType, active !== false, req.params.id, kana ?? null, joinDate ?? null, retireDate ?? null]
   )
   res.json({ id: req.params.id, name, pin, hourlyRate, employmentType, active: active !== false })
 })

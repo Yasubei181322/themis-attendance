@@ -447,11 +447,13 @@ export function AppProvider({ children }) {
 
   async function retireStaff(staffId) {
     if (!window.confirm('このスタッフを退職済みにしますか？\n（ログイン選択には表示されなくなりますが、月次データは残ります）')) return
-    await updateStaff(staffId, { active: false })
+    const d = new Date()
+    const today = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
+    await updateStaff(staffId, { active: false, retireDate: staffList.find(s => s.id === staffId)?.retireDate || today })
   }
 
   async function reactivateStaff(staffId) {
-    await updateStaff(staffId, { active: true })
+    await updateStaff(staffId, { active: true, retireDate: '' })
   }
 
   const getStaff = (id) => staffList.find(s => s.id === id)
