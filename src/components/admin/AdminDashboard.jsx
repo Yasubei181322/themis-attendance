@@ -20,6 +20,7 @@ export default function AdminDashboard() {
 
   const pendingCount = records.filter(r => r.breakRequest?.status === 'pending').length
     + records.filter(r => r.clockOutRequest?.status === 'pending').length
+    + records.filter(r => r.clockInRequest?.status === 'pending').length
 
   return (
     <div className="dashboard">

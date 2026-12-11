@@ -295,7 +295,7 @@ export function AppProvider({ children }) {
     const tempId = generateId()
     setRecordsNow([...recordsRef.current, {
       transportationFee: 0, transportationRoundTrip: 0, note: '',
-      breakRequest: null, clockOutRequest: null, breakStart: null, breakEnd: null, clockOut: null,
+      breakRequest: null, clockOutRequest: null, clockInRequest: null, breakStart: null, breakEnd: null, clockOut: null,
       ...extra,
       id: tempId, staffId, clockIn: clockInIso,
     }])
@@ -389,6 +389,29 @@ export function AppProvider({ children }) {
     patchRecord(recordId, { clockOutRequest: { ...record.clockOutRequest, status: 'rejected', adminComment: comment } })
   }
 
+  // ===== 出勤時刻の修正申請 =====
+  function submitClockInRequest(recordId, requestedTime, reason) {
+    patchRecord(recordId, {
+      clockInRequest: { requestedTime, reason, status: 'pending', adminComment: null, requestedAt: new Date().toISOString() },
+    })
+  }
+
+  // 承認すると出勤時刻を申請どおりに更新（勤務時間は自動で再計算される）
+  function approveClockInRequest(recordId) {
+    const record = recordsRef.current.find(r => r.id === recordId)
+    if (!record?.clockInRequest) return
+    patchRecord(recordId, {
+      clockIn: record.clockInRequest.requestedTime,
+      clockInRequest: { ...record.clockInRequest, status: 'approved', adminComment: null },
+    })
+  }
+
+  function rejectClockInRequest(recordId, comment) {
+    const record = recordsRef.current.find(r => r.id === recordId)
+    if (!record?.clockInRequest) return
+    patchRecord(recordId, { clockInRequest: { ...record.clockInRequest, status: 'rejected', adminComment: comment } })
+  }
+
   async function resyncStaff() {
     try { setStaffList(await api('/staff')) } catch { /* 次回の読み込みで同期される */ }
   }
@@ -479,6 +502,7 @@ export function AppProvider({ children }) {
       clockIn, clockOut, addRecord, updateRecord, deleteRecord,
       submitBreakRequest, approveBreakRequest, rejectBreakRequest,
       submitClockOutRequest, approveClockOutRequest, rejectClockOutRequest,
+      submitClockInRequest, approveClockInRequest, rejectClockInRequest,
       updateStaff, addStaff, deleteStaff, retireStaff, reactivateStaff, startBreak, endBreak,
       getStaff, getStaffRecords, getActiveRecord,
       punchBusy: !!punchState,

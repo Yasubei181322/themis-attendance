@@ -7,6 +7,7 @@ export default function BreakRequestManagement() {
     staffList, records,
     approveBreakRequest, rejectBreakRequest,
     approveClockOutRequest, rejectClockOutRequest,
+    approveClockInRequest, rejectClockInRequest,
   } = useApp()
   const [rejectingKey, setRejectingKey] = useState(null)
   const [rejectComment, setRejectComment] = useState('')
@@ -16,24 +17,27 @@ export default function BreakRequestManagement() {
   records.forEach(r => {
     if (r.breakRequest) items.push({ kind: 'break', key: `${r.id}-break`, record: r, req: r.breakRequest })
     if (r.clockOutRequest) items.push({ kind: 'clockOut', key: `${r.id}-clockOut`, record: r, req: r.clockOutRequest })
+    if (r.clockInRequest) items.push({ kind: 'clockIn', key: `${r.id}-clockIn`, record: r, req: r.clockInRequest })
   })
 
   const requestItems = items
     .filter(i => filterStatus === 'all' || i.req.status === filterStatus)
     .sort((a, b) => new Date(b.req.requestedAt) - new Date(a.req.requestedAt))
 
-  const kindLabel = { break: '休憩の修正', clockOut: '退勤時刻の修正' }
+  const kindLabel = { break: '休憩の修正', clockOut: '退勤時刻の修正', clockIn: '出勤時刻の修正' }
 
   function handleApprove(item) {
     const name = staffList.find(s => s.id === item.record.staffId)?.name
     if (!confirm(`${name} の${kindLabel[item.kind]}申請を承認しますか？`)) return
     if (item.kind === 'break') approveBreakRequest(item.record.id)
+    else if (item.kind === 'clockIn') approveClockInRequest(item.record.id)
     else approveClockOutRequest(item.record.id)
   }
 
   function handleReject(item) {
     if (!rejectComment.trim()) { alert('却下理由を入力してください'); return }
     if (item.kind === 'break') rejectBreakRequest(item.record.id, rejectComment.trim())
+    else if (item.kind === 'clockIn') rejectClockInRequest(item.record.id, rejectComment.trim())
     else rejectClockOutRequest(item.record.id, rejectComment.trim())
     setRejectingKey(null)
     setRejectComment('')
@@ -49,7 +53,7 @@ export default function BreakRequestManagement() {
   return (
     <div className="admin-section">
       <div className="section-header">
-        <h2>申請管理（休憩・退勤時刻の修正）</h2>
+        <h2>申請管理（休憩・出勤時刻・退勤時刻の修正）</h2>
         <div className="filter-row">
           {['pending','approved','rejected','all'].map(s => (
             <button
@@ -98,7 +102,7 @@ export default function BreakRequestManagement() {
                     <td>
                       {item.kind === 'break'
                         ? <strong>休憩 {req.requestedBreakMinutes}分</strong>
-                        : <strong>退勤 {formatDate(req.requestedTime)} {formatTime(req.requestedTime)}</strong>}
+                        : <strong>{item.kind === 'clockIn' ? '出勤' : '退勤'} {formatDate(req.requestedTime)} {formatTime(req.requestedTime)}</strong>}
                     </td>
                     <td className="note-cell">{req.reason}</td>
                     <td>

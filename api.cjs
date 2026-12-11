@@ -67,6 +67,11 @@ async function initDB() {
     await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_status TEXT')
     await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_comment TEXT')
     await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS out_req_at TIMESTAMPTZ')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS in_req_time TIMESTAMPTZ')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS in_req_reason TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS in_req_status TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS in_req_comment TEXT')
+    await client.query('ALTER TABLE records ADD COLUMN IF NOT EXISTS in_req_at TIMESTAMPTZ')
     // 初期スタッフ登録
     const { rows } = await client.query('SELECT COUNT(*) FROM staff')
     if (parseInt(rows[0].count) === 0) {
@@ -115,6 +120,13 @@ function rowToRecord(r) {
       status: r.out_req_status,
       adminComment: r.out_req_comment,
       requestedAt: r.out_req_at ? r.out_req_at.toISOString() : null,
+    } : null,
+    clockInRequest: r.in_req_status ? {
+      requestedTime: r.in_req_time ? r.in_req_time.toISOString() : null,
+      reason: r.in_req_reason,
+      status: r.in_req_status,
+      adminComment: r.in_req_comment,
+      requestedAt: r.in_req_at ? r.in_req_at.toISOString() : null,
     } : null,
   }
 }
@@ -331,6 +343,7 @@ app.put('/api/records/:id', requireAuth, async (req, res) => {
   let breakEndVal = has('breakEnd') ? (b.breakEnd ? new Date(b.breakEnd) : null) : cur.break_end
   let br = has('breakRequest') ? b.breakRequest : undefined
   let or = has('clockOutRequest') ? b.clockOutRequest : undefined
+  let ir = has('clockInRequest') ? b.clockInRequest : undefined
 
   // スタッフ本人が変えられるのは、打刻（未入力の項目に1回だけ）・交通費・備考・各種の申請登録のみ
   if (isStaff) {
@@ -354,6 +367,16 @@ app.put('/api/records/:id', requireAuth, async (req, res) => {
       if (!ok) or = undefined
       else or = { ...or, requestedTime: t.toISOString(), reason: String(or.reason).slice(0, 500), adminComment: null, requestedAt: new Date().toISOString() }
     }
+    if (ir !== undefined) {
+      const t = new Date(ir?.requestedTime)
+      // 出勤時刻の修正：未来ではなく、退勤済みなら退勤より前であること
+      const ok = ir && ir.status === 'pending' && canRequest(cur.in_req_status)
+        && !Number.isNaN(t.getTime()) && t.getTime() <= Date.now() + 120000
+        && (!cur.clock_out || t < cur.clock_out)
+        && String(ir.reason || '').trim()
+      if (!ok) ir = undefined
+      else ir = { ...ir, requestedTime: t.toISOString(), reason: String(ir.reason).slice(0, 500), adminComment: null, requestedAt: new Date().toISOString() }
+    }
   }
   await pool.query(`
     UPDATE records SET
@@ -363,8 +386,10 @@ app.put('/api/records/:id', requireAuth, async (req, res) => {
       break_req_comment = $9, break_req_at = $10,
       break_start = $11, break_end = $12,
       out_req_time = $13, out_req_reason = $14, out_req_status = $15,
-      out_req_comment = $16, out_req_at = $17
-    WHERE id = $18
+      out_req_comment = $16, out_req_at = $17,
+      in_req_time = $18, in_req_reason = $19, in_req_status = $20,
+      in_req_comment = $21, in_req_at = $22
+    WHERE id = $23
   `, [
     clockInVal,
     clockOutVal,
@@ -383,6 +408,11 @@ app.put('/api/records/:id', requireAuth, async (req, res) => {
     or === undefined ? cur.out_req_status : (or?.status ?? null),
     or === undefined ? cur.out_req_comment : (or?.adminComment ?? null),
     or === undefined ? cur.out_req_at : (or?.requestedAt ?? null),
+    ir === undefined ? cur.in_req_time : (ir?.requestedTime ?? null),
+    ir === undefined ? cur.in_req_reason : (ir?.reason ?? null),
+    ir === undefined ? cur.in_req_status : (ir?.status ?? null),
+    ir === undefined ? cur.in_req_comment : (ir?.adminComment ?? null),
+    ir === undefined ? cur.in_req_at : (ir?.requestedAt ?? null),
     req.params.id,
   ])
   const { rows } = await pool.query('SELECT * FROM records WHERE id=$1', [req.params.id])
